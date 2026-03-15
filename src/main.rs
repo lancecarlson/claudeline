@@ -2,6 +2,30 @@ use serde_json::Value;
 use std::io::{self, Read};
 
 const AUTO_COMPACT_BUFFER_PCT: f64 = 16.5;
+const LARGE_CONTEXT_THRESHOLD: u64 = 500_000;
+
+fn color_standard(bar: &str, used: u32) -> String {
+    match used {
+        0..50 => format!(" \x1b[32m{bar} {used}%\x1b[0m"),
+        50..65 => format!(" \x1b[33m{bar} {used}%\x1b[0m"),
+        65..80 => format!(" \x1b[38;5;208m{bar} {used}%\x1b[0m"),
+        _ => format!(" \x1b[5;31m{bar} {used}%\x1b[0m"),
+    }
+}
+
+fn color_large(bar: &str, used: u32) -> String {
+    match used {
+        // Premium zone (first 200k of 1M = 0-20%)
+        0..10 => format!(" \x1b[32m{bar} {used}%\x1b[0m"), // green
+        10..13 => format!(" \x1b[33m{bar} {used}%\x1b[0m"), // yellow
+        13..16 => format!(" \x1b[38;5;208m{bar} {used}%\x1b[0m"), // orange
+        16..20 => format!(" \x1b[31m{bar} {used}%\x1b[0m"), // solid red
+        // Extended context zone
+        20..50 => format!(" \x1b[36m{bar} {used}%\x1b[0m"), // cyan
+        50..90 => format!(" \x1b[38;5;208m{bar} {used}%\x1b[0m"), // orange
+        _ => format!(" \x1b[5;31m{bar} {used}%\x1b[0m"),    // blinking red
+    }
+}
 
 fn main() {
     let mut input = String::new();
@@ -14,18 +38,17 @@ fn main() {
         Err(_) => return,
     };
 
-    let model = data["model"]["display_name"]
-        .as_str()
-        .unwrap_or("Claude");
+    let model = data["model"]["display_name"].as_str().unwrap_or("Claude");
 
     let dir = data["workspace"]["current_dir"]
         .as_str()
-        .map(|d| {
-            d.rsplit('/')
-                .next()
-                .unwrap_or(d)
-        })
+        .map(|d| d.rsplit('/').next().unwrap_or(d))
         .unwrap_or("");
+
+    let context_size = data["context_window"]["context_window_size"]
+        .as_u64()
+        .unwrap_or(200_000);
+    let large_context = context_size >= LARGE_CONTEXT_THRESHOLD;
 
     // Context usage with progress bar
     let ctx = if let Some(remaining) = data["context_window"]["remaining_percentage"].as_f64() {
@@ -40,12 +63,10 @@ fn main() {
         let empty = 10 - filled;
         let bar: String = "█".repeat(filled) + &"░".repeat(empty);
 
-        // Color based on thresholds
-        match used {
-            0..50 => format!(" \x1b[32m{bar} {used}%\x1b[0m"),
-            50..65 => format!(" \x1b[33m{bar} {used}%\x1b[0m"),
-            65..80 => format!(" \x1b[38;5;208m{bar} {used}%\x1b[0m"),
-            _ => format!(" \x1b[5;31m{bar} {used}%\x1b[0m"),
+        if large_context {
+            color_large(&bar, used)
+        } else {
+            color_standard(&bar, used)
         }
     } else {
         String::new()
